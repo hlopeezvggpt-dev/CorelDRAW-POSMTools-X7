@@ -1,0 +1,313 @@
+Attribute VB_Name = "POSMTools"
+Option Explicit
+
+Private Type StockPlan
+    N As Double
+    Bands As Long
+    OtherBands As Long
+    Columns As Boolean
+    Swapped As Boolean
+End Type
+
+Public Sub RotateLeft90()
+    If Documents.Count = 0 Then Exit Sub
+    If ActiveSelectionRange.Count = 0 Then Exit Sub
+    ActiveSelectionRange.Rotate 90
+End Sub
+
+Public Sub RotateRight90()
+    If Documents.Count = 0 Then Exit Sub
+    If ActiveSelectionRange.Count = 0 Then Exit Sub
+    ActiveSelectionRange.Rotate -90
+End Sub
+
+Public Sub ResizeAndCenterSheet()
+    Dim doc As Document
+    Dim sr As ShapeRange
+    Dim parts As New ShapeRange
+    Dim sheet As Shape, s As Shape, txt As Shape
+    Dim W As Double, H As Double
+    Dim margin As Double
+    Dim isPrint As Boolean
+    Dim minX As Double, maxX As Double
+    Dim minY As Double, maxY As Double
+    Dim dx As Double, dy As Double
+    Dim oldUnit As Long
+    Dim undoStarted As Boolean
+    Dim errorText As String
+
+    If Documents.Count = 0 Then Exit Sub
+    Set doc = ActiveDocument
+    Set sr = ActiveSelectionRange
+    If sr.Count < 2 Then
+        MsgBox "Выделите лист и детали."
+        Exit Sub
+    End If
+
+    oldUnit = doc.Unit
+    On Error GoTo ErrorHandler
+    doc.Unit = cdrMillimeter
+
+    Set sheet = sr(1)
+    For Each s In sr
+        If s.LeftX < sheet.LeftX Then Set sheet = s
+    Next s
+
+    Select Case sheet.Type
+        Case cdrRectangleShape
+            margin = 10
+        Case cdrSymbolShape
+            margin = 15
+            isPrint = True
+        Case Else
+            MsgBox "Слева должен быть прямоугольник или символ листа печати."
+            GoTo CleanUp
+    End Select
+
+    For Each s In sr
+        If Not (s Is sheet) Then parts.Add s
+    Next s
+
+    minX = parts(1).LeftX
+    maxX = parts(1).RightX
+    minY = parts(1).BottomY
+    maxY = parts(1).TopY
+    For Each s In parts
+        If s.LeftX < minX Then minX = s.LeftX
+        If s.RightX > maxX Then maxX = s.RightX
+        If s.BottomY < minY Then minY = s.BottomY
+        If s.TopY > maxY Then maxY = s.TopY
+    Next s
+
+    If sheet.RightX > minX Then
+        MsgBox "Поместите лист слева от всех деталей."
+        GoTo CleanUp
+    End If
+
+    W = -Int(-((maxX - minX + 2 * margin) / 5)) * 5
+    H = -Int(-((maxY - minY + 2 * margin) / 5)) * 5
+
+    doc.BeginCommandGroup "POSM: формат и размещение"
+    undoStarted = True
+    doc.ClearSelection
+    sheet.SetSize W, H
+
+    If Abs(sheet.SizeWidth - W) > 0.001 Or _
+       Abs(sheet.SizeHeight - H) > 0.001 Then
+        Err.Raise vbObjectError + 701, "ResizeAndCenterSheet", _
+            "Не удалось установить заданный размер листа."
+    End If
+
+    If isPrint Then
+        dx = sheet.LeftX + margin - minX
+        dy = sheet.TopY - margin - maxY
+    Else
+        dx = sheet.CenterX - (minX + maxX) / 2
+        dy = sheet.CenterY - (minY + maxY) / 2
+    End If
+    For Each s In parts
+        s.Move dx, dy
+    Next s
+
+    Set txt = sheet.Layer.CreateArtisticText( _
+        sheet.CenterX, sheet.CenterY, "1")
+    txt.Text.Story.Font = "Arial"
+    txt.Text.Story.Size = 500
+    txt.Move sheet.CenterX - txt.CenterX, _
+             sheet.CenterY - txt.CenterY
+    txt.OrderToFront
+
+    doc.EndCommandGroup
+    undoStarted = False
+CleanUp:
+    doc.Unit = oldUnit
+    Exit Sub
+ErrorHandler:
+    errorText = Err.Description
+    On Error Resume Next
+    If undoStarted Then doc.EndCommandGroup
+    doc.Unit = oldUnit
+    MsgBox errorText & vbCrLf & "Если объекты изменились, нажмите Ctrl+Z."
+End Sub
+
+
+
+' ALT+T: standard stock formats, rectangular bounding boxes, no gaps.
+
+
+Public Sub OptimizeStockSheet()
+    Dim doc As Document, sr As ShapeRange, s As Shape
+    Dim sheet As Shape, part As Shape, materialText As Shape, cp As Shape
+    Dim formats As Variant, f As Variant, dims As Variant
+    Dim plan As StockPlan, best As StockPlan
+    Dim pw As Double, ph As Double, fw As Double, fh As Double
+    Dim bw As Double, bh As Double, waste As Double, bestWaste As Double
+    Dim lowWaste As Double, lowFormat As String, report As String, title As String
+    Dim i As Long, j As Long, k As Long, oldUnit As Long
+    Dim x As Double, y As Double, dw As Double, dh As Double, offset As Double
+    Dim along As Long, bands As Long, rotated As Boolean, first As Boolean
+    Dim opened As Boolean, changedUnit As Boolean, msg As String
+    If Documents.Count = 0 Then Exit Sub
+    Set doc = ActiveDocument
+    Set sr = ActiveSelectionRange
+    If sr.Count <> 3 Then
+        MsgBox "Выделите ровно 3 объекта: лист, деталь (или группу) и текст материала."
+        Exit Sub
+    End If
+    On Error GoTo Failed
+    oldUnit = doc.Unit
+    doc.Unit = cdrMillimeter
+    changedUnit = True
+    For Each s In sr
+        If s.Type = cdrTextShape Then
+            If Not materialText Is Nothing Then Err.Raise 5, , "Выделите только один текст с названием материала."
+            Set materialText = s
+        Else
+            If sheet Is Nothing Then
+                Set sheet = s
+            ElseIf s.LeftX < sheet.LeftX Then
+                Set part = sheet
+                Set sheet = s
+            Else
+                Set part = s
+            End If
+        End If
+    Next s
+    If materialText Is Nothing Or sheet Is Nothing Or part Is Nothing Then Err.Raise 5, , "Не выбран лист, деталь или текст материала."
+    If sheet.Type <> cdrRectangleShape Then Err.Raise 5, , "Левый объект должен быть прямоугольником листа материала."
+    If sheet.RightX > part.LeftX Then Err.Raise 5, , "Поместите лист полностью слева от детали."
+    formats = StockFormats(materialText.Text.Story.Text)
+    If IsEmpty(formats) Then Err.Raise 5, , "Неизвестный материал или толщина. См. инструкцию."
+    pw = part.SizeWidth: ph = part.SizeHeight
+    If pw <= 0 Or ph <= 0 Then Err.Raise 5, , "Недопустимые размеры детали."
+    If pw < 0.1 Or ph < 0.1 Then Err.Raise 5, , "Деталь слишком мала (минимум 0,1 мм)."
+    bestWaste = 101: lowWaste = 101
+    report = "Деталь: " & Format(pw, "0.###") & " x " & Format(ph, "0.###") & " мм" & vbCrLf & vbCrLf
+    For Each f In formats
+        dims = Split(CStr(f), "x")
+        fw = CDbl(dims(0)): fh = CDbl(dims(1))
+        FindStockPlan fw, fh, pw, ph, plan
+        waste = 100 * (1 - plan.N * pw * ph / (fw * fh))
+        report = report & f & " мм: " & Format(plan.N, "0") & " шт.; отход " & Format(waste, "0.00") & "%" & vbCrLf
+        If plan.N > 0 Then
+            If plan.N > best.N Or (plan.N = best.N And waste < bestWaste) Then
+                best.N = plan.N: best.Bands = plan.Bands
+                best.OtherBands = plan.OtherBands: best.Columns = plan.Columns
+                best.Swapped = plan.Swapped: bw = fw: bh = fh: bestWaste = waste
+            End If
+            If waste < lowWaste Then lowWaste = waste: lowFormat = CStr(f)
+        End If
+    Next f
+    If best.N = 0 Then
+        MsgBox report & vbCrLf & "Ни один формат не подходит."
+        GoTo Finish
+    End If
+    report = report & vbCrLf & "Рекомендуемый формат: " & bw & " x " & bh & " мм; " & Format(best.N, "0") & " шт." & vbCrLf & _
+        "Минимальный отход: " & lowFormat & " mm (" & Format(lowWaste, "0.00") & "%)" & vbCrLf & _
+        "Без зазоров и полей. Отход по габаритам." & vbCrLf
+    If best.N > 2000 Then
+        MsgBox report & "Раскладка не создана: более 2000 копий."
+        GoTo Finish
+    End If
+    If MsgBox(report & vbCrLf & "Применить раскладку?", vbYesNo + vbQuestion, "POSM: подбор формата материала") <> vbYes Then GoTo Finish
+    doc.BeginCommandGroup "POSM: раскладка деталей": opened = True
+    doc.ClearSelection
+    sheet.SetSize bw, bh
+    If Abs(sheet.SizeWidth - bw) > 0.001 Or Abs(sheet.SizeHeight - bh) > 0.001 Then Err.Raise 5, , "Размер листа не соответствует расчетному."
+    ' Keep the original untouched until all duplicates have been created.
+    offset = 0: first = True
+    For k = 0 To 1
+        rotated = best.Swapped
+        If k = 1 Then rotated = Not rotated
+        If rotated Then dw = ph: dh = pw Else dw = pw: dh = ph
+        If k = 0 Then bands = best.Bands Else bands = best.OtherBands
+        If best.Columns Then along = Int(bh / dh) Else along = Int(bw / dw)
+        For i = 1 To bands
+            For j = 0 To along - 1
+                If best.Columns Then
+                    x = sheet.LeftX + offset: y = sheet.TopY - j * dh
+                Else
+                    x = sheet.LeftX + j * dw: y = sheet.TopY - offset
+                End If
+                Set cp = part.Duplicate(0, 0)
+                If rotated Then cp.Rotate 90
+                cp.Move x - cp.LeftX, y - cp.TopY
+                If Abs(cp.SizeWidth - dw) > 0.001 Or Abs(cp.SizeHeight - dh) > 0.001 Then Err.Raise 5, , "Размер детали изменился. Отмените раскладку."
+                cp.OrderToFront
+            Next j
+            If best.Columns Then offset = offset + dw Else offset = offset + dh
+        Next i
+    Next k
+    ' Replace the source by its identical layout copies; materialText remains intact.
+    part.Delete
+    doc.EndCommandGroup: opened = False
+Finish:
+    If changedUnit Then doc.Unit = oldUnit
+    Exit Sub
+Failed:
+    msg = Err.Description
+    On Error Resume Next
+    If opened Then doc.EndCommandGroup
+    If changedUnit Then doc.Unit = oldUnit
+    MsgBox msg & vbCrLf & "Если чертеж изменился, нажмите Ctrl+Z."
+End Sub
+
+Private Sub FindStockPlan(ByVal w As Double, ByVal h As Double, ByVal a As Double, ByVal b As Double, ByRef p As StockPlan)
+    Dim axis As Long, flip As Long, i As Long, j As Long
+    Dim span As Double, cross As Double, d1 As Double, d2 As Double
+    Dim q1 As Double, q2 As Double, n As Double
+    p.N = 0: p.Bands = 0: p.OtherBands = 0
+    For axis = 0 To 1
+        If axis = 0 Then span = h: cross = w Else span = w: cross = h
+        For flip = 0 To 1
+            If (axis = 0 And flip = 0) Or (axis = 1 And flip = 1) Then
+                d1 = b: d2 = a
+            Else
+                d1 = a: d2 = b
+            End If
+            q1 = Int(cross / d2): q2 = Int(cross / d1)
+            For i = 0 To Int(span / d1)
+                j = Int((span - i * d1) / d2)
+                If j < 0 Then j = 0
+                n = i * q1 + j * q2
+                If n > p.N Then
+                    p.N = n: p.Bands = i: p.OtherBands = j
+                    p.Columns = (axis = 1): p.Swapped = (flip = 1)
+                End If
+            Next i
+        Next flip
+    Next axis
+End Sub
+
+Private Function StockFormats(ByVal raw As String) As Variant
+    Dim t As String, num As String, ch As String, i As Long
+    t = LCase$(raw)
+    t = Replace(t, ",", ".")
+    t = Replace(t, " ", "")
+    t = Replace(t, ChrW(160), "")
+    t = Replace(t, vbTab, "")
+    For i = 1 To Len(t)
+        ch = Mid$(t, i, 1)
+        If ch Like "#" Or (ch = "." And Len(num) > 0) Then
+            num = num & ch
+        ElseIf Len(num) > 0 Then
+            Exit For
+        End If
+    Next i
+    If InStr(t, "pet") > 0 Or InStr(t, ChrW(1087) & ChrW(1101) & ChrW(1090)) > 0 Or InStr(t, ChrW(1087) & ChrW(1077) & ChrW(1090)) > 0 Then
+        Select Case num
+            Case "0.2": StockFormats = Array("595x760")
+            Case "0.3": StockFormats = Array("595x780", "700x1000", "800x1000")
+            Case "0.5": StockFormats = Array("700x1000", "1250x2050")
+        End Select
+    ElseIf InStr(t, ChrW(1089) & ChrW(1091) & ChrW(1088) & ChrW(1072) & ChrW(1078)) > 0 Then
+        Select Case num
+            Case "1.5", "3", "3.0": StockFormats = Array("700x1000", "920x1050")
+            Case "2", "2.0": StockFormats = Array("700x1000", "920x1050", "1000x1200")
+        End Select
+    ElseIf InStr(t, ChrW(1087) & ChrW(1077) & ChrW(1085) & ChrW(1086) & ChrW(1082) & ChrW(1072) & ChrW(1088) & ChrW(1090) & ChrW(1086) & ChrW(1085)) > 0 Then
+        StockFormats = Array("1000x1400", "1400x3000")
+    ElseIf InStr(t, ChrW(1087) & ChrW(1086) & ChrW(1083) & ChrW(1080) & ChrW(1089) & ChrW(1090) & ChrW(1080) & ChrW(1088) & ChrW(1086) & ChrW(1083)) > 0 Then
+        StockFormats = Array("2000x3000")
+    End If
+End Function
