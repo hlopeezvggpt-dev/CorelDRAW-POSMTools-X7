@@ -142,7 +142,7 @@ Public Sub OptimizeStockSheet()
     Dim plan As StockPlan, best As StockPlan
     Dim pw As Double, ph As Double, fw As Double, fh As Double
     Dim bw As Double, bh As Double, waste As Double, bestWaste As Double
-    Dim lowWaste As Double, lowFormat As String, report As String, title As String
+    Dim report As String, title As String
     Dim i As Long, j As Long, k As Long, oldUnit As Long
     Dim x As Double, y As Double, dw As Double, dh As Double, offset As Double
     Dim along As Long, bands As Long, rotated As Boolean, first As Boolean
@@ -183,7 +183,7 @@ Public Sub OptimizeStockSheet()
     pw = part.SizeWidth: ph = part.SizeHeight
     If pw <= 0 Or ph <= 0 Then Err.Raise 5, , "Недопустимые размеры детали."
     If pw < 0.1 Or ph < 0.1 Then Err.Raise 5, , "Деталь слишком мала (минимум 0,1 мм)."
-    bestWaste = 101: lowWaste = 101
+    bestWaste = 101
     report = "Деталь: " & Format(pw, "0.###") & " x " & Format(ph, "0.###") & " мм" & vbCrLf & vbCrLf
     For Each f In formats
         dims = Split(CStr(f), "x")
@@ -192,12 +192,11 @@ Public Sub OptimizeStockSheet()
         waste = 100 * (1 - plan.N * pw * ph / (fw * fh))
         report = report & f & " мм: " & Format(plan.N, "0") & " шт.; отход " & Format(waste, "0.00") & "%" & vbCrLf
         If plan.N > 0 Then
-            If plan.N > best.N Or (plan.N = best.N And waste < bestWaste) Then
+            If waste < bestWaste - 0.000000001 Or (Abs(waste - bestWaste) <= 0.000000001 And plan.N > best.N) Then
                 best.N = plan.N: best.Bands = plan.Bands
                 best.OtherBands = plan.OtherBands: best.Columns = plan.Columns
                 best.Swapped = plan.Swapped: bw = fw: bh = fh: bestWaste = waste
             End If
-            If waste < lowWaste Then lowWaste = waste: lowFormat = CStr(f)
         End If
     Next f
     If best.N = 0 Then
@@ -205,7 +204,7 @@ Public Sub OptimizeStockSheet()
         GoTo Finish
     End If
     report = report & vbCrLf & "Рекомендуемый формат: " & bw & " x " & bh & " мм; " & Format(best.N, "0") & " шт." & vbCrLf & _
-        "Минимальный отход: " & lowFormat & " mm (" & Format(lowWaste, "0.00") & "%)" & vbCrLf & _
+        "Минимальный отход: " & Format(bestWaste, "0.00") & "%" & vbCrLf & _
         "Без зазоров и полей. Отход по габаритам." & vbCrLf
     If best.N > 2000 Then
         MsgBox report & "Раскладка не создана: более 2000 копий."
