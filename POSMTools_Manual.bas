@@ -176,8 +176,10 @@ Public Sub OptimizeStockSheet()
     If materialText Is Nothing Or sheet Is Nothing Or part Is Nothing Then Err.Raise 5, , "Не выбран лист, деталь или текст материала."
     If sheet.Type <> cdrRectangleShape Then Err.Raise 5, , "Левый объект должен быть прямоугольником листа материала."
     If sheet.RightX > part.LeftX Then Err.Raise 5, , "Поместите лист полностью слева от детали."
-    formats = StockFormats(materialText.Text.Story.Text)
-    If IsEmpty(formats) Then Err.Raise 5, , "Неизвестный материал или толщина. См. инструкцию."
+    Dim noStandard As Boolean
+    formats = StockFormats(materialText.Text.Story.Text, noStandard)
+    If noStandard Then Err.Raise 5, , "У этого материала нет стандартного формата листа."
+    If IsEmpty(formats) Then Err.Raise 5, , "Материал не найден в справочнике. Проверьте наименование."
     pw = part.SizeWidth: ph = part.SizeHeight
     If pw <= 0 Or ph <= 0 Then Err.Raise 5, , "Недопустимые размеры детали."
     If pw < 0.1 Or ph < 0.1 Then Err.Raise 5, , "Деталь слишком мала (минимум 0,1 мм)."
@@ -279,35 +281,84 @@ Private Sub FindStockPlan(ByVal w As Double, ByVal h As Double, ByVal a As Doubl
     Next axis
 End Sub
 
-Private Function StockFormats(ByVal raw As String) As Variant
-    Dim t As String, num As String, ch As String, i As Long
+Private Function StockFormats(ByVal raw As String, ByRef noStandard As Boolean) As Variant
+    Dim t As String
     t = LCase$(raw)
     t = Replace(t, ",", ".")
     t = Replace(t, " ", "")
     t = Replace(t, ChrW(160), "")
     t = Replace(t, vbTab, "")
-    For i = 1 To Len(t)
-        ch = Mid$(t, i, 1)
-        If ch Like "#" Or (ch = "." And Len(num) > 0) Then
-            num = num & ch
-        ElseIf Len(num) > 0 Then
-            Exit For
-        End If
-    Next i
-    If InStr(t, "pet") > 0 Or InStr(t, ChrW(1087) & ChrW(1101) & ChrW(1090)) > 0 Or InStr(t, ChrW(1087) & ChrW(1077) & ChrW(1090)) > 0 Then
-        Select Case num
-            Case "0.2": StockFormats = Array("595x760")
-            Case "0.3": StockFormats = Array("595x780", "700x1000", "800x1000")
-            Case "0.5": StockFormats = Array("700x1000", "1250x2050")
-        End Select
-    ElseIf InStr(t, ChrW(1089) & ChrW(1091) & ChrW(1088) & ChrW(1072) & ChrW(1078)) > 0 Then
-        Select Case num
-            Case "1.5", "3", "3.0": StockFormats = Array("700x1000", "920x1050")
-            Case "2", "2.0": StockFormats = Array("700x1000", "920x1050", "1000x1200")
-        End Select
-    ElseIf InStr(t, ChrW(1087) & ChrW(1077) & ChrW(1085) & ChrW(1086) & ChrW(1082) & ChrW(1072) & ChrW(1088) & ChrW(1090) & ChrW(1086) & ChrW(1085)) > 0 Then
-        StockFormats = Array("1000x1400", "1400x3000")
-    ElseIf InStr(t, ChrW(1087) & ChrW(1086) & ChrW(1083) & ChrW(1080) & ChrW(1089) & ChrW(1090) & ChrW(1080) & ChrW(1088) & ChrW(1086) & ChrW(1083)) > 0 Then
-        StockFormats = Array("2000x3000")
-    End If
+    t = Replace(t, "мм", "")
+    If Left$(t, 3) = "pet" Or Left$(t, 3) = "пет" Then t = "пэт" & Mid$(t, 4)
+    noStandard = False
+    Select Case t
+        Case "гкт231.3цбур/бур": noStandard = True
+        Case "гкт241.3цбур/бур": noStandard = True
+        Case "гкт231.3цбел/бур": noStandard = True
+        Case "гкт241.3цбел/бур": noStandard = True
+        Case "мгкт11бур/бур": noStandard = True
+        Case "мгкт11бел/бур": noStandard = True
+        Case "мгкт11бел/бел": noStandard = True
+        Case "гк5-слойкап321.5цбур/бур": noStandard = True
+        Case "гк5-слойкап331.5цбур/бур": noStandard = True
+        Case "гк5-слойкап321.5цбел/бур": noStandard = True
+        Case "гк5-слойкап331.5цбел/бур": noStandard = True
+        Case "гк2-слойкабур/бур": noStandard = True
+        Case "гк2-слойкабел/бур": noStandard = True
+        Case "мгк2-слойкабур/бур": noStandard = True
+        Case "мгк2-слойкабел/бур": noStandard = True
+        Case "пивнойкартон1.5бел/бел": noStandard = True
+        Case "пивнойкартон2бел/бел": noStandard = True
+        Case "каппа1.5сер/сер", "каппа1.5": noStandard = True
+        Case "каппа2сер/сер", "каппа2": StockFormats = Array("700x1000", "920x1050", "1000x1200")
+        Case "каппа3сер/сер", "каппа3": StockFormats = Array("700x1000", "920x1050")
+        Case "сураж1.5сер/сер", "сураж1.5": StockFormats = Array("700x1000", "920x1050")
+        Case "сураж2сер/сер", "сураж2", "сураж2.0сер/сер", "сураж2.0": StockFormats = Array("700x1000", "920x1050", "1000x1200")
+        Case "сураж3сер/сер", "сураж3", "сураж3.0сер/сер", "сураж3.0": StockFormats = Array("700x1000", "920x1050")
+        Case "сураж2бел/сер", "сураж2.0бел/сер": StockFormats = Array("700x1000", "920x1050")
+        Case "сураж1.5бел/сер": StockFormats = Array("700x1000", "920x1050")
+        Case "мелованнаябумага200galeryart": noStandard = True
+        Case "картон200": noStandard = True
+        Case "картон230": noStandard = True
+        Case "картон250": noStandard = True
+        Case "картон270": noStandard = True
+        Case "картон300": noStandard = True
+        Case "картон350": noStandard = True
+        Case "пэт0.3прозрачный", "пэт0.3": StockFormats = Array("800x1000", "595x780", "700x1000")
+        Case "пэт0.4прозрачный", "пэт0.4": StockFormats = Array("700x1000")
+        Case "пэт0.5прозрачный", "пэт0.5": StockFormats = Array("700x1000", "1250x2050")
+        Case "пэт0.7прозрачный", "пэт0.7": StockFormats = Array("700x1000", "1250x2050")
+        Case "пенокартон3", "пенокартон": StockFormats = Array("1000x1400", "3000x1400")
+        Case "пенокартон5": StockFormats = Array("1000x1400", "3000x1400")
+        Case "пенокартон10": StockFormats = Array("1000x1400", "3000x1400")
+        Case "пвх1": StockFormats = Array("3050x2030")
+        Case "пвх1.5": StockFormats = Array("3050x2030")
+        Case "пвх2": StockFormats = Array("3050x2030")
+        Case "пвх3": StockFormats = Array("3050x2030")
+        Case "пвх4": StockFormats = Array("3050x2030")
+        Case "пвх5": StockFormats = Array("3050x2030")
+        Case "пвх6": StockFormats = Array("3050x2030")
+        Case "пвх8": StockFormats = Array("3050x2030")
+        Case "пвх10": StockFormats = Array("3050x2030")
+        Case "пвх12": StockFormats = Array("3050x2030")
+        Case "backlight200микрон": noStandard = True
+        Case "самоклейкаraflacoat125г": noStandard = True
+        Case "самоклейкаraflacoat250г": noStandard = True
+        Case "смкоентарии": noStandard = True
+        Case "картон275": noStandard = True
+        Case "поликарбонат2": noStandard = True
+        Case "гк5-слойкае+в33бур/бур": noStandard = True
+        Case "гк5-слойкае+в33бур/бел": noStandard = True
+        Case "мелованнаябумага250": noStandard = True
+        Case "пвх0.5": noStandard = True
+        Case "гкт241.3цбел/бел": noStandard = True
+        Case "мдфилидсп16": noStandard = True
+        Case "пэт0.25прозрачный", "пэт0.25": noStandard = True
+        Case "гкт231.3цбел/бел": noStandard = True
+        Case "гк5-кавебел/бел": noStandard = True
+        Case "картон360г.мел/мел": noStandard = True
+        Case "пэт0.2", "пэт0.2прозрачный": StockFormats = Array("595x760")
+        Case "полистирол": StockFormats = Array("2000x3000")
+    End Select
 End Function
+
