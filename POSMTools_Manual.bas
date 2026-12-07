@@ -144,7 +144,8 @@ Public Sub OptimizeStockSheet()
     Dim pw As Double, ph As Double, fw As Double, fh As Double
     Dim bw As Double, bh As Double, waste As Double, bestWaste As Double
     Dim margin As Double, gap As Double
-    Dim rectangular As Boolean, splitAfter As Boolean
+    Dim rectangular As Boolean, splitAfter As Boolean, autoSplit As Boolean
+    Dim choice As VbMsgBoxResult
     Dim report As String, title As String
     Dim i As Long, j As Long, k As Long, oldUnit As Long
     Dim x As Double, y As Double, dw As Double, dh As Double, offset As Double
@@ -186,7 +187,10 @@ Public Sub OptimizeStockSheet()
     pw = part.SizeWidth: ph = part.SizeHeight
     If pw <= 0 Or ph <= 0 Then Err.Raise 5, , "Недопустимые размеры детали."
     If pw < 0.1 Or ph < 0.1 Then Err.Raise 5, , "Деталь слишком мала (минимум 0,1 мм)."
-    ClassifyStockPart part, rectangular, splitAfter
+    ClassifyStockPart part, rectangular, autoSplit
+RecalculateLayout:
+    margin = 0: gap = 0: best.N = 0
+    splitAfter = autoSplit And Not rectangular
     If Not rectangular Then margin = 10: gap = 20
     bestWaste = 101
     report = "Деталь: " & Format(pw, "0.###") & " x " & Format(ph, "0.###") & " мм" & vbCrLf & vbCrLf
@@ -206,7 +210,9 @@ Public Sub OptimizeStockSheet()
         End If
     Next f
     If best.N = 0 Then
-        MsgBox report & vbCrLf & "Ни один формат не подходит."
+        If MsgBox(report & vbCrLf & "Ни один формат не подходит. Пересчитать с другим режимом отступов?", vbYesNo + vbQuestion) = vbYes Then
+            rectangular = Not rectangular: GoTo RecalculateLayout
+        End If
         GoTo Finish
     End If
     report = report & vbCrLf & "Рекомендуемый формат: " & bw & " x " & bh & " мм; " & Format(best.N, "0") & " шт." & vbCrLf & _
@@ -222,7 +228,11 @@ Public Sub OptimizeStockSheet()
         MsgBox report & "Раскладка не создана: более 2000 копий."
         GoTo Finish
     End If
-    If MsgBox(report & vbCrLf & "Применить раскладку?", vbYesNo + vbQuestion, "POSM: подбор формата материала") <> vbYes Then GoTo Finish
+    choice = MsgBox(report & vbCrLf & "Да — применить; Нет — сменить режим отступов; Отмена — не менять чертеж.", vbYesNoCancel + vbQuestion, "POSM: подбор формата материала")
+    If choice = vbNo Then
+        rectangular = Not rectangular: GoTo RecalculateLayout
+    End If
+    If choice <> vbYes Then GoTo Finish
     If splitAfter Then ReDim groupCopies(1 To CLng(best.N))
     doc.BeginCommandGroup "POSM: раскладка деталей": opened = True
     doc.ClearSelection
@@ -289,7 +299,7 @@ End Sub
 Private Sub InspectStockShape(ByVal candidate As Shape, ByVal part As Shape, ByRef outerFound As Boolean, ByRef rectangular As Boolean, ByRef closedCount As Long, ByRef objectCount As Long)
     Dim child As Shape, crv As Curve, path As SubPath
     Dim boxX As Double, boxY As Double, bw As Double, bh As Double
-    Const eps As Double = 0.01
+    Const eps As Double = 0.1
     If candidate.Type = cdrGroupShape Then
         For Each child In candidate.Shapes
             InspectStockShape child, part, outerFound, rectangular, closedCount, objectCount
@@ -300,6 +310,14 @@ Private Sub InspectStockShape(ByVal candidate As Shape, ByVal part As Shape, ByR
     objectCount = objectCount + 1
     ' DisplayCurve reads geometry without modifying the original. Unknown geometry is conservative.
     On Error GoTo NoGeometry
+    If candidate.Type = cdrRectangleShape Then
+        If SameStockBounds(candidate, part) Then
+            outerFound = True
+            If IsNativeStockRectangle(candidate) Then
+                rectangular = True: closedCount = closedCount + 1: Exit Sub
+            End If
+        End If
+    End If
     Set crv = candidate.DisplayCurve
     If crv Is Nothing Then Exit Sub
     For Each path In crv.SubPaths
@@ -307,7 +325,7 @@ Private Sub InspectStockShape(ByVal candidate As Shape, ByVal part As Shape, ByR
             closedCount = closedCount + 1
             If path.GetBoundingBox(boxX, boxY, bw, bh) Then
                 If Abs(bw - part.SizeWidth) <= eps And Abs(bh - part.SizeHeight) <= eps Then
-                    If Abs(candidate.LeftX - part.LeftX) <= eps And Abs(candidate.TopY - part.TopY) <= eps Then
+                    If SameStockBounds(candidate, part) Then
                         outerFound = True
                         If IsStockRectPath(path, bw, bh) Then rectangular = True
                     End If
@@ -318,19 +336,40 @@ Private Sub InspectStockShape(ByVal candidate As Shape, ByVal part As Shape, ByR
 NoGeometry:
 End Sub
 
+Private Function SameStockBounds(ByVal a As Shape, ByVal b As Shape) As Boolean
+    Const eps As Double = 0.1
+    SameStockBounds = Abs(a.LeftX - b.LeftX) <= eps And Abs(a.TopY - b.TopY) <= eps And _
+        Abs(a.RightX - b.RightX) <= eps And Abs(a.BottomY - b.BottomY) <= eps
+End Function
+
+Private Function IsNativeStockRectangle(ByVal s As Shape) As Boolean
+    Dim r As Rectangle, angle As Double
+    On Error GoTo NotRectangle
+    Set r = s.Rectangle
+    If r.CornerUpperLeft <> 0 Or r.CornerUpperRight <> 0 Or r.CornerLowerLeft <> 0 Or r.CornerLowerRight <> 0 Then Exit Function
+    angle = s.RotationAngle / 90
+    If Abs(angle - Round(angle)) > 0.0001 Then Exit Function
+    IsNativeStockRectangle = True
+NotRectangle:
+End Function
+
 Private Function IsStockRectPath(ByVal path As SubPath, ByVal w As Double, ByVal h As Double) As Boolean
-    Dim seg As Segment, dx As Double, dy As Double
+    Dim seg As Segment, ax As Double, ay As Double, bx As Double, endY As Double
+    Dim ox As Double, oy As Double, sumArea As Double, firstSegment As Boolean
     Const eps As Double = 0.01
     If Not path.Closed Or path.Segments.Count < 4 Then Exit Function
     If w <= eps Or h <= eps Then Exit Function
+    firstSegment = True
     For Each seg In path.Segments
         If seg.Type <> cdrLineSegment Then Exit Function
-        dx = Abs(seg.EndNode.PositionX - seg.StartNode.PositionX)
-        dy = Abs(seg.EndNode.PositionY - seg.StartNode.PositionY)
-        If dx > eps And dy > eps Then Exit Function
+        ax = seg.StartNode.PositionX: ay = seg.StartNode.PositionY
+        bx = seg.EndNode.PositionX: endY = seg.EndNode.PositionY
+        If firstSegment Then ox = ax: oy = ay: firstSegment = False
+        If Abs(bx - ax) > eps And Abs(endY - ay) > eps Then Exit Function
+        sumArea = sumArea + (ax - ox) * (endY - oy) - (bx - ox) * (ay - oy)
     Next seg
-    ' A closed axis-aligned contour must fill its bounding rectangle; notches and holes are not outer rectangles.
-    If Abs(Abs(path.Area) - w * h) > eps * (w + h) Then Exit Function
+    ' Calculate the area directly from nodes in document units, not from the Curve.Area API.
+    If Abs(Abs(sumArea) / 2 - w * h) > eps * (w + h) Then Exit Function
     IsStockRectPath = True
 End Function
 Private Sub FindStockPlan(ByVal w As Double, ByVal h As Double, ByVal a As Double, ByVal b As Double, ByRef p As StockPlan)
