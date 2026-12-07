@@ -1,6 +1,25 @@
 Attribute VB_Name = "POSMTools"
 Option Explicit
 
+' Native Windows modal dialog: no separate UserForm or FRX file required.
+Private Declare PtrSafe Function POSMDialogBox Lib "user32" Alias "DialogBoxIndirectParamW" (ByVal instance As LongPtr, ByVal templatePtr As LongPtr, ByVal owner As LongPtr, ByVal callback As LongPtr, ByVal initParam As LongPtr) As LongPtr
+Private Declare PtrSafe Function POSMGetModule Lib "kernel32" Alias "GetModuleHandleW" (ByVal moduleName As LongPtr) As LongPtr
+Private Declare PtrSafe Function POSMGetActiveWindow Lib "user32" Alias "GetActiveWindow" () As LongPtr
+Private Declare PtrSafe Function POSMEndDialog Lib "user32" Alias "EndDialog" (ByVal hwnd As LongPtr, ByVal result As LongPtr) As Long
+Private Declare PtrSafe Function POSMCheckRadio Lib "user32" Alias "CheckRadioButton" (ByVal hwnd As LongPtr, ByVal firstId As Long, ByVal lastId As Long, ByVal checkedId As Long) As Long
+Private Declare PtrSafe Function POSMCheckButton Lib "user32" Alias "CheckDlgButton" (ByVal hwnd As LongPtr, ByVal controlId As Long, ByVal state As Long) As Long
+Private Declare PtrSafe Function POSMIsChecked Lib "user32" Alias "IsDlgButtonChecked" (ByVal hwnd As LongPtr, ByVal controlId As Long) As Long
+Private Declare PtrSafe Function POSMGetItem Lib "user32" Alias "GetDlgItem" (ByVal hwnd As LongPtr, ByVal controlId As Long) As LongPtr
+Private Declare PtrSafe Function POSMEnableWindow Lib "user32" Alias "EnableWindow" (ByVal hwnd As LongPtr, ByVal enable As Long) As Long
+
+Private Const POSM_WITH_GAPS As Long = 102
+Private Const POSM_NO_GAPS As Long = 101
+Private Const POSM_UNGROUP As Long = 103
+Private posmDialogNoGaps As Boolean
+Private posmDialogUngroup As Boolean
+Private posmDialogAllowUngroup As Boolean
+
+
 Private Type StockPlan
     N As Double
     Bands As Long
@@ -145,7 +164,6 @@ Public Sub OptimizeStockSheet()
     Dim bw As Double, bh As Double, waste As Double, bestWaste As Double
     Dim margin As Double, gap As Double
     Dim rectangular As Boolean, splitAfter As Boolean, autoSplit As Boolean
-    Dim choice As VbMsgBoxResult
     Dim report As String, title As String
     Dim i As Long, j As Long, k As Long, oldUnit As Long
     Dim x As Double, y As Double, dw As Double, dh As Double, offset As Double
@@ -188,9 +206,10 @@ Public Sub OptimizeStockSheet()
     If pw <= 0 Or ph <= 0 Then Err.Raise 5, , "Недопустимые размеры детали."
     If pw < 0.1 Or ph < 0.1 Then Err.Raise 5, , "Деталь слишком мала (минимум 0,1 мм)."
     ClassifyStockPart part, rectangular, autoSplit
-RecalculateLayout:
+    splitAfter = autoSplit
+SelectLayoutOptions:
+    If Not ShowStockOptions(rectangular, splitAfter, part.Type = cdrGroupShape) Then GoTo Finish
     margin = 0: gap = 0: best.N = 0
-    splitAfter = autoSplit And Not rectangular
     If Not rectangular Then margin = 10: gap = 20
     bestWaste = 101
     report = "Деталь: " & Format(pw, "0.###") & " x " & Format(ph, "0.###") & " мм" & vbCrLf & vbCrLf
@@ -210,29 +229,27 @@ RecalculateLayout:
         End If
     Next f
     If best.N = 0 Then
-        If MsgBox(report & vbCrLf & "Ни один формат не подходит. Пересчитать с другим режимом отступов?", vbYesNo + vbQuestion) = vbYes Then
-            rectangular = Not rectangular: GoTo RecalculateLayout
-        End If
-        GoTo Finish
+        MsgBox report & vbCrLf & "Ни один формат не подходит. Можно изменить параметры раскладки."
+        GoTo SelectLayoutOptions
     End If
     report = report & vbCrLf & "Рекомендуемый формат: " & bw & " x " & bh & " мм; " & Format(best.N, "0") & " шт." & vbCrLf & _
         "Минимальный отход: " & Format(bestWaste, "0.00") & "%" & vbCrLf & _
         "Отход по габаритам." & vbCrLf
     If gap > 0 Then
-        report = report & "Фигурная форма: поля от 10 мм, зазор от 20 мм." & vbCrLf
-        If splitAfter Then report = report & "После раскладки копии группы разгруппируются." & vbCrLf
+        report = report & "С отступами: поля от 10 мм, зазор от 20 мм." & vbCrLf
     Else
-        report = report & "Прямоугольная или квадратная форма: без зазоров, полей и разгруппировки." & vbCrLf
+        report = report & "Без отступов и зазоров." & vbCrLf
+    End If
+    If splitAfter Then
+        report = report & "Разгруппировка после раскладки: да." & vbCrLf
+    Else
+        report = report & "Разгруппировка после раскладки: нет." & vbCrLf
     End If
     If best.N > 2000 Then
         MsgBox report & "Раскладка не создана: более 2000 копий."
         GoTo Finish
     End If
-    choice = MsgBox(report & vbCrLf & "Да — применить; Нет — сменить режим отступов; Отмена — не менять чертеж.", vbYesNoCancel + vbQuestion, "POSM: подбор формата материала")
-    If choice = vbNo Then
-        rectangular = Not rectangular: GoTo RecalculateLayout
-    End If
-    If choice <> vbYes Then GoTo Finish
+    If MsgBox(report & vbCrLf & "Применить раскладку?", vbOKCancel + vbQuestion, "POSM: подбор формата материала") <> vbOK Then GoTo Finish
     If splitAfter Then ReDim groupCopies(1 To CLng(best.N))
     doc.BeginCommandGroup "POSM: раскладка деталей": opened = True
     doc.ClearSelection
@@ -286,6 +303,101 @@ Failed:
     MsgBox msg & vbCrLf & "Если чертеж изменился, нажмите Ctrl+Z."
 End Sub
 
+Private Function ShowStockOptions(ByRef noGaps As Boolean, ByRef ungroup As Boolean, ByVal allowUngroup As Boolean) As Boolean
+    Dim data(0 To 4095) As Byte, p As Long, result As LongPtr
+    posmDialogNoGaps = noGaps
+    posmDialogAllowUngroup = allowUngroup
+    posmDialogUngroup = ungroup And allowUngroup
+
+    ' DLGTEMPLATE: modal, centered, Unicode, font Segoe UI 9 pt.
+    POSMWriteDWord data, p, &H80C808C0
+    POSMWriteDWord data, p, 0
+    POSMWriteWord data, p, 6
+    POSMWriteWord data, p, 0
+    POSMWriteWord data, p, 0
+    POSMWriteWord data, p, 245
+    POSMWriteWord data, p, 106
+    POSMWriteWord data, p, 0
+    POSMWriteWord data, p, 0
+    POSMWriteText data, p, "POSM: параметры раскладки Alt+T"
+    POSMWriteWord data, p, 9
+    POSMWriteText data, p, "Segoe UI"
+
+    POSMAddControl data, p, &H50000000, 10, 7, 225, 12, 104, &H82, "Выберите режим раскладки:"
+    POSMAddControl data, p, &H50030009, 10, 23, 225, 13, POSM_NO_GAPS, &H80, "Без отступов (0 / 0 мм)"
+    POSMAddControl data, p, &H50010009, 10, 38, 225, 13, POSM_WITH_GAPS, &H80, "С отступами (края 10 мм, между копиями 20 мм)"
+    POSMAddControl data, p, &H50030003, 10, 58, 225, 13, POSM_UNGROUP, &H80, "Разгруппировать после раскладки"
+    POSMAddControl data, p, &H50030001, 105, 83, 67, 15, 1, &H80, "Рассчитать"
+    POSMAddControl data, p, &H50010000, 178, 83, 57, 15, 2, &H80, "Отмена"
+
+    result = POSMDialogBox(POSMGetModule(0), VarPtr(data(0)), POSMGetActiveWindow(), AddressOf POSMStockDialogProc, 0)
+    If result = -1 Then Err.Raise 5, , "Не удалось открыть окно параметров раскладки."
+    If result = 1 Then
+        noGaps = posmDialogNoGaps
+        ungroup = posmDialogUngroup
+        ShowStockOptions = True
+    End If
+End Function
+
+Public Function POSMStockDialogProc(ByVal hwnd As LongPtr, ByVal message As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As LongPtr
+    Dim checkedId As Long, controlId As Long
+    Select Case message
+        Case &H110 ' WM_INITDIALOG
+            If posmDialogNoGaps Then checkedId = POSM_NO_GAPS Else checkedId = POSM_WITH_GAPS
+            POSMCheckRadio hwnd, POSM_NO_GAPS, POSM_WITH_GAPS, checkedId
+            If posmDialogUngroup Then POSMCheckButton hwnd, POSM_UNGROUP, 1
+            If Not posmDialogAllowUngroup Then POSMEnableWindow POSMGetItem(hwnd, POSM_UNGROUP), 0
+            POSMStockDialogProc = 1
+        Case &H111 ' WM_COMMAND
+            controlId = CLng(wParam And &HFFFF&)
+            If controlId = 1 Then
+                posmDialogNoGaps = (POSMIsChecked(hwnd, POSM_NO_GAPS) = 1)
+                posmDialogUngroup = posmDialogAllowUngroup And (POSMIsChecked(hwnd, POSM_UNGROUP) = 1)
+                POSMEndDialog hwnd, 1
+                POSMStockDialogProc = 1
+            ElseIf controlId = 2 Then
+                POSMEndDialog hwnd, 0
+                POSMStockDialogProc = 1
+            End If
+        Case &H10 ' WM_CLOSE
+            POSMEndDialog hwnd, 0
+            POSMStockDialogProc = 1
+    End Select
+End Function
+
+Private Sub POSMWriteWord(ByRef data() As Byte, ByRef p As Long, ByVal v As Long)
+    data(p) = v And &HFF&: p = p + 1
+    data(p) = (v \ 256) And &HFF&: p = p + 1
+End Sub
+
+Private Sub POSMWriteDWord(ByRef data() As Byte, ByRef p As Long, ByVal v As Long)
+    POSMWriteWord data, p, v And &HFFFF&
+    POSMWriteWord data, p, ((v And &HFFFF0000) \ 65536) And &HFFFF&
+End Sub
+
+Private Sub POSMWriteText(ByRef data() As Byte, ByRef p As Long, ByVal value As String)
+    Dim j As Long
+    For j = 1 To Len(value)
+        POSMWriteWord data, p, CLng(AscW(Mid$(value, j, 1))) And &HFFFF&
+    Next j
+    POSMWriteWord data, p, 0
+End Sub
+
+Private Sub POSMAddControl(ByRef data() As Byte, ByRef p As Long, ByVal style As Long, ByVal x As Long, ByVal y As Long, ByVal w As Long, ByVal h As Long, ByVal controlId As Long, ByVal classAtom As Long, ByVal caption As String)
+    ' DLGITEMTEMPLATE starts on a DWORD boundary.
+    p = (p + 3) And Not 3
+    POSMWriteDWord data, p, style
+    POSMWriteDWord data, p, 0
+    POSMWriteWord data, p, x
+    POSMWriteWord data, p, y
+    POSMWriteWord data, p, w
+    POSMWriteWord data, p, h
+    POSMWriteWord data, p, controlId
+    POSMWriteWord data, p, &HFFFF&
+    POSMWriteWord data, p, classAtom
+    POSMWriteText data, p, caption
+    POSMWriteWord data, p, 0
+End Sub
 Private Sub ClassifyStockPart(ByVal part As Shape, ByRef rectangular As Boolean, ByRef splitAfter As Boolean)
     Dim outerFound As Boolean, closedCount As Long, objectCount As Long
     InspectStockShape part, part, outerFound, rectangular, closedCount, objectCount
