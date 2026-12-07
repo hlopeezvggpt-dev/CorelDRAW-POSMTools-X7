@@ -138,6 +138,7 @@ End Sub
 Public Sub OptimizeStockSheet()
     Dim doc As Document, sr As ShapeRange, s As Shape
     Dim sheet As Shape, part As Shape, materialText As Shape, cp As Shape
+    Dim groupCopies() As Shape, copyCount As Long
     Dim formats As Variant, f As Variant, dims As Variant
     Dim plan As StockPlan, best As StockPlan
     Dim pw As Double, ph As Double, fw As Double, fh As Double
@@ -210,7 +211,7 @@ Public Sub OptimizeStockSheet()
         "Минимальный отход: " & Format(bestWaste, "0.00") & "%" & vbCrLf & _
         "Отход по габаритам." & vbCrLf
     If gap > 0 Then
-        report = report & "Поля от 10 мм, зазор между группами от 20 мм." & vbCrLf
+        report = report & "Поля от 10 мм, зазор между группами от 20 мм. После раскладки группы разгруппируются." & vbCrLf
     Else
         report = report & "Без зазоров и полей." & vbCrLf
     End If
@@ -219,6 +220,7 @@ Public Sub OptimizeStockSheet()
         GoTo Finish
     End If
     If MsgBox(report & vbCrLf & "Применить раскладку?", vbYesNo + vbQuestion, "POSM: подбор формата материала") <> vbYes Then GoTo Finish
+    If gap > 0 Then ReDim groupCopies(1 To CLng(best.N))
     doc.BeginCommandGroup "POSM: раскладка деталей": opened = True
     doc.ClearSelection
     sheet.SetSize bw, bh
@@ -243,11 +245,21 @@ Public Sub OptimizeStockSheet()
                 cp.Move x - cp.LeftX, y - cp.TopY
                 If Abs(cp.SizeWidth - dw) > 0.001 Or Abs(cp.SizeHeight - dh) > 0.001 Then Err.Raise 5, , "Размер детали изменился. Отмените раскладку."
                 cp.OrderToFront
+                If gap > 0 Then
+                    copyCount = copyCount + 1
+                    Set groupCopies(copyCount) = cp
+                End If
             Next j
             If best.Columns Then offset = offset + dw + gap Else offset = offset + dh + gap
         Next i
     Next k
-    ' Replace the source by its identical layout copies; materialText remains intact.
+    ' Ungroup layout copies only after every group is positioned.
+    If gap > 0 Then
+        For i = 1 To copyCount
+            groupCopies(i).Ungroup
+        Next i
+    End If
+    ' Replace the source by its layout copies; materialText remains intact.
     part.Delete
     doc.EndCommandGroup: opened = False
 Finish:
