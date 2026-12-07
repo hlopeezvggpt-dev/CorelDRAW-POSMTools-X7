@@ -159,9 +159,11 @@ Public Sub OptimizeStockSheet()
     Dim sheet As Shape, part As Shape, materialText As Shape, cp As Shape
     Dim groupCopies() As Shape, copyCount As Long
     Dim formats As Variant, f As Variant, dims As Variant
-    Dim plan As StockPlan, best As StockPlan
+    Dim best As StockPlan, economy As StockPlan
     Dim pw As Double, ph As Double, fw As Double, fh As Double
-    Dim bw As Double, bh As Double, waste As Double, bestWaste As Double
+    Dim bw As Double, bh As Double, bestWaste As Double
+    Dim ew As Double, eh As Double, economyWaste As Double, economyMargin As Double, economyGap As Double
+    Dim decision As Long, summary As String, details As String
     Dim margin As Double, gap As Double
     Dim rectangular As Boolean, splitAfter As Boolean, autoSplit As Boolean
     Dim report As String, title As String
@@ -211,23 +213,45 @@ SelectLayoutOptions:
     If Not ShowStockOptions(rectangular, splitAfter, part.Type = cdrGroupShape) Then GoTo Finish
     margin = 0: gap = 0: best.N = 0
     If Not rectangular Then margin = 10: gap = 20
-    bestWaste = 101
-    report = "Деталь: " & Format(pw, "0.###") & " x " & Format(ph, "0.###") & " мм" & vbCrLf & vbCrLf
-    If gap > 0 Then report = report & "Расчетная ячейка: " & Format(pw + gap, "0.###") & " x " & Format(ph + gap, "0.###") & " мм" & vbCrLf & vbCrLf
-    For Each f In formats
-        dims = Split(CStr(f), "x")
-        fw = CDbl(dims(0)): fh = CDbl(dims(1))
-        FindStockPlan fw, fh, pw + gap, ph + gap, plan
-        waste = 100 * (1 - plan.N * pw * ph / (fw * fh))
-        report = report & f & " мм: " & Format(plan.N, "0") & " шт.; отход " & Format(waste, "0.00") & "%" & vbCrLf
-        If plan.N > 0 Then
-            If waste < bestWaste - 0.000000001 Or (Abs(waste - bestWaste) <= 0.000000001 And plan.N > best.N) Then
-                best.N = plan.N: best.Bands = plan.Bands
-                best.OtherBands = plan.OtherBands: best.Columns = plan.Columns
-                best.Swapped = plan.Swapped: bw = fw: bh = fh: bestWaste = waste
+    CalculateStockLayout formats, pw, ph, margin, gap, best, bw, bh, bestWaste, report
+    If Not rectangular Then
+        FindReducedStockLayout formats, pw, ph, bestWaste, economy, ew, eh, economyWaste, economyMargin, economyGap
+        If economy.N > 0 Then
+            summary = "Стандарт: поля 10 мм, зазор 20 мм." & vbCrLf
+            If best.N > 0 Then
+                summary = summary & StockLayoutSummary(bw, bh, best.N, bestWaste) & vbCrLf & vbCrLf & _
+                    "Найдена более выгодная раскладка. Хотите посмотреть экономию?"
+                decision = ShowStockDecision("POSM: стандартная раскладка", summary, "Стандарт", "Посмотреть экономию")
+                If decision = 0 Then GoTo Finish
+            Else
+                decision = 2
+            End If
+            If decision = 2 Then
+                details = "Стандарт: поля 10 мм, зазор 20 мм." & vbCrLf
+                If best.N > 0 Then
+                    details = details & StockLayoutSummary(bw, bh, best.N, bestWaste) & vbCrLf
+                Else
+                    details = details & "Деталь не помещается." & vbCrLf
+                End If
+                details = details & vbCrLf & "Экономичный вариант: поля " & Format(economyMargin, "0") & _
+                    " мм, зазор " & Format(economyGap, "0") & " мм." & vbCrLf & _
+                    StockLayoutSummary(ew, eh, economy.N, economyWaste) & vbCrLf
+                If best.N > 0 Then
+                    details = details & "Снижение отхода: " & Format(bestWaste - economyWaste, "0.00") & " п.п."
+                    decision = ShowStockDecision("POSM: экономия материала", details, "Экономичный", "Стандарт")
+                Else
+                    decision = ShowStockDecision("POSM: экономия материала", details, "Экономичный", "Параметры")
+                End If
+                If decision = 0 Then GoTo Finish
+                If decision = 1 Then
+                    margin = economyMargin: gap = economyGap
+                    CalculateStockLayout formats, pw, ph, margin, gap, best, bw, bh, bestWaste, report
+                ElseIf best.N = 0 Then
+                    GoTo SelectLayoutOptions
+                End If
             End If
         End If
-    Next f
+    End If
     If best.N = 0 Then
         MsgBox report & vbCrLf & "Ни один формат не подходит. Можно изменить параметры раскладки."
         GoTo SelectLayoutOptions
@@ -236,7 +260,7 @@ SelectLayoutOptions:
         "Минимальный отход: " & Format(bestWaste, "0.00") & "%" & vbCrLf & _
         "Отход по габаритам." & vbCrLf
     If gap > 0 Then
-        report = report & "С отступами: поля от 10 мм, зазор от 20 мм." & vbCrLf
+        report = report & "Поля от " & Format(margin, "0") & " мм, зазор от " & Format(gap, "0") & " мм." & vbCrLf
     Else
         report = report & "Без отступов и зазоров." & vbCrLf
     End If
@@ -262,7 +286,7 @@ SelectLayoutOptions:
         If k = 1 Then rotated = Not rotated
         If rotated Then dw = ph: dh = pw Else dw = pw: dh = ph
         If k = 0 Then bands = best.Bands Else bands = best.OtherBands
-        If best.Columns Then along = Int(bh / (dh + gap)) Else along = Int(bw / (dw + gap))
+        If best.Columns Then along = Int((bh - 2 * margin + gap) / (dh + gap)) Else along = Int((bw - 2 * margin + gap) / (dw + gap))
         For i = 1 To bands
             For j = 0 To along - 1
                 If best.Columns Then
@@ -303,6 +327,108 @@ Failed:
     MsgBox msg & vbCrLf & "Если чертеж изменился, нажмите Ctrl+Z."
 End Sub
 
+Private Function StockLayoutSummary(ByVal w As Double, ByVal h As Double, ByVal n As Double, ByVal waste As Double) As String
+    StockLayoutSummary = Format(w, "0") & " x " & Format(h, "0") & " мм; " & Format(n, "0") & _
+        " шт.; отход " & Format(waste, "0.00") & "%."
+End Function
+
+Private Sub CalculateStockLayout(ByVal formats As Variant, ByVal pw As Double, ByVal ph As Double, ByVal margin As Double, ByVal gap As Double, ByRef best As StockPlan, ByRef bw As Double, ByRef bh As Double, ByRef bestWaste As Double, ByRef report As String)
+    Dim f As Variant, dims As Variant, plan As StockPlan
+    Dim fw As Double, fh As Double, usableW As Double, usableH As Double, waste As Double
+    best.N = 0: bw = 0: bh = 0: bestWaste = 101
+    report = "Деталь: " & Format(pw, "0.###") & " x " & Format(ph, "0.###") & " мм" & vbCrLf & vbCrLf
+    If gap > 0 Then
+        report = report & "Поля " & margin & " мм, зазор " & gap & " мм." & vbCrLf & _
+            "Расчетная ячейка: " & Format(pw + gap, "0.###") & " x " & Format(ph + gap, "0.###") & " мм" & vbCrLf & vbCrLf
+    End If
+    For Each f In formats
+        dims = Split(CStr(f), "x")
+        fw = CDbl(dims(0)): fh = CDbl(dims(1))
+        usableW = fw - 2 * margin + gap: usableH = fh - 2 * margin + gap
+        plan.N = 0
+        If usableW > 0 And usableH > 0 Then FindStockPlan usableW, usableH, pw + gap, ph + gap, plan
+        waste = 100 * (1 - plan.N * pw * ph / (fw * fh))
+        report = report & f & " мм: " & Format(plan.N, "0") & " шт.; отход " & Format(waste, "0.00") & "%" & vbCrLf
+        If plan.N > 0 Then
+            If waste < bestWaste - 0.000000001 Or (Abs(waste - bestWaste) <= 0.000000001 And plan.N > best.N) Then
+                CopyStockPlan best, plan
+                bw = fw: bh = fh: bestWaste = waste
+            End If
+        End If
+    Next f
+End Sub
+
+Private Sub CopyStockPlan(ByRef target As StockPlan, ByRef source As StockPlan)
+    target.N = source.N: target.Bands = source.Bands: target.OtherBands = source.OtherBands
+    target.Columns = source.Columns: target.Swapped = source.Swapped
+End Sub
+
+Private Sub FindReducedStockLayout(ByVal formats As Variant, ByVal pw As Double, ByVal ph As Double, ByVal standardWaste As Double, ByRef best As StockPlan, ByRef bw As Double, ByRef bh As Double, ByRef bestWaste As Double, ByRef bestMargin As Double, ByRef bestGap As Double)
+    Dim m As Long, g As Long, candidate As StockPlan
+    Dim cw As Double, ch As Double, waste As Double, report As String
+    best.N = 0: bestWaste = standardWaste
+    ' Try the largest margins/gaps first; retain them when economics are identical.
+    For m = 10 To 7 Step -1
+        For g = 20 To 15 Step -1
+            If m <> 10 Or g <> 20 Then
+                CalculateStockLayout formats, pw, ph, CDbl(m), CDbl(g), candidate, cw, ch, waste, report
+                If candidate.N > 0 And waste < standardWaste - 0.000000001 Then
+                    If best.N = 0 Or waste < bestWaste - 0.000000001 Or _
+                        (Abs(waste - bestWaste) <= 0.000000001 And candidate.N > best.N) Then
+                        CopyStockPlan best, candidate
+                        bw = cw: bh = ch: bestWaste = waste: bestMargin = m: bestGap = g
+                    End If
+                End If
+            End If
+        Next g
+    Next m
+End Sub
+
+Private Function ShowStockDecision(ByVal caption As String, ByVal description As String, ByVal firstLabel As String, ByVal secondLabel As String) As Long
+    Dim data(0 To 8191) As Byte, p As Long, result As LongPtr
+    POSMWriteDWord data, p, &H80C808C0
+    POSMWriteDWord data, p, 0
+    POSMWriteWord data, p, 4
+    POSMWriteWord data, p, 0
+    POSMWriteWord data, p, 0
+    POSMWriteWord data, p, 300
+    POSMWriteWord data, p, 124
+    POSMWriteWord data, p, 0
+    POSMWriteWord data, p, 0
+    POSMWriteText data, p, caption
+    POSMWriteWord data, p, 9
+    POSMWriteText data, p, "Segoe UI"
+    POSMAddControl data, p, &H50000000, 10, 8, 280, 86, 104, &H82, description
+    POSMAddControl data, p, &H50030001, 10, 100, 88, 16, 1, &H80, firstLabel
+    POSMAddControl data, p, &H50010000, 103, 100, 118, 16, 105, &H80, secondLabel
+    POSMAddControl data, p, &H50010000, 226, 100, 64, 16, 2, &H80, "Отмена"
+    result = POSMDialogBox(POSMGetModule(0), VarPtr(data(0)), POSMGetActiveWindow(), AddressOf POSMStockDecisionProc, 0)
+    If result = -1 Then Err.Raise 5, , "Не удалось открыть окно сравнения раскладки."
+    ShowStockDecision = CLng(result)
+End Function
+
+Public Function POSMStockDecisionProc(ByVal hwnd As LongPtr, ByVal message As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As LongPtr
+    Dim controlId As Long
+    Select Case message
+        Case &H110
+            POSMStockDecisionProc = 1
+        Case &H111
+            controlId = CLng(wParam And &HFFFF&)
+            If controlId = 1 Then
+                POSMEndDialog hwnd, 1
+                POSMStockDecisionProc = 1
+            ElseIf controlId = 105 Then
+                POSMEndDialog hwnd, 2
+                POSMStockDecisionProc = 1
+            ElseIf controlId = 2 Then
+                POSMEndDialog hwnd, 0
+                POSMStockDecisionProc = 1
+            End If
+        Case &H10
+            POSMEndDialog hwnd, 0
+            POSMStockDecisionProc = 1
+    End Select
+End Function
 Private Function ShowStockOptions(ByRef noGaps As Boolean, ByRef ungroup As Boolean, ByVal allowUngroup As Boolean) As Boolean
     Dim data(0 To 4095) As Byte, p As Long, result As LongPtr
     posmDialogNoGaps = noGaps
