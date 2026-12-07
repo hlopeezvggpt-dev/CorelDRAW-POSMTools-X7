@@ -144,6 +144,7 @@ Public Sub OptimizeStockSheet()
     Dim pw As Double, ph As Double, fw As Double, fh As Double
     Dim bw As Double, bh As Double, waste As Double, bestWaste As Double
     Dim margin As Double, gap As Double
+    Dim rectangular As Boolean, splitAfter As Boolean
     Dim report As String, title As String
     Dim i As Long, j As Long, k As Long, oldUnit As Long
     Dim x As Double, y As Double, dw As Double, dh As Double, offset As Double
@@ -185,10 +186,11 @@ Public Sub OptimizeStockSheet()
     pw = part.SizeWidth: ph = part.SizeHeight
     If pw <= 0 Or ph <= 0 Then Err.Raise 5, , "Недопустимые размеры детали."
     If pw < 0.1 Or ph < 0.1 Then Err.Raise 5, , "Деталь слишком мала (минимум 0,1 мм)."
-    If part.Type = cdrGroupShape Then margin = 10: gap = 20
+    ClassifyStockPart part, rectangular, splitAfter
+    If Not rectangular Then margin = 10: gap = 20
     bestWaste = 101
     report = "Деталь: " & Format(pw, "0.###") & " x " & Format(ph, "0.###") & " мм" & vbCrLf & vbCrLf
-    If gap > 0 Then report = report & "Группа целиком. Ячейка: " & Format(pw + gap, "0.###") & " x " & Format(ph + gap, "0.###") & " мм" & vbCrLf & vbCrLf
+    If gap > 0 Then report = report & "Расчетная ячейка: " & Format(pw + gap, "0.###") & " x " & Format(ph + gap, "0.###") & " мм" & vbCrLf & vbCrLf
     For Each f In formats
         dims = Split(CStr(f), "x")
         fw = CDbl(dims(0)): fh = CDbl(dims(1))
@@ -211,16 +213,17 @@ Public Sub OptimizeStockSheet()
         "Минимальный отход: " & Format(bestWaste, "0.00") & "%" & vbCrLf & _
         "Отход по габаритам." & vbCrLf
     If gap > 0 Then
-        report = report & "Поля от 10 мм, зазор между группами от 20 мм. После раскладки группы разгруппируются." & vbCrLf
+        report = report & "Фигурная форма: поля от 10 мм, зазор от 20 мм." & vbCrLf
+        If splitAfter Then report = report & "После раскладки копии группы разгруппируются." & vbCrLf
     Else
-        report = report & "Без зазоров и полей." & vbCrLf
+        report = report & "Прямоугольная или квадратная форма: без зазоров, полей и разгруппировки." & vbCrLf
     End If
     If best.N > 2000 Then
         MsgBox report & "Раскладка не создана: более 2000 копий."
         GoTo Finish
     End If
     If MsgBox(report & vbCrLf & "Применить раскладку?", vbYesNo + vbQuestion, "POSM: подбор формата материала") <> vbYes Then GoTo Finish
-    If gap > 0 Then ReDim groupCopies(1 To CLng(best.N))
+    If splitAfter Then ReDim groupCopies(1 To CLng(best.N))
     doc.BeginCommandGroup "POSM: раскладка деталей": opened = True
     doc.ClearSelection
     sheet.SetSize bw, bh
@@ -245,7 +248,7 @@ Public Sub OptimizeStockSheet()
                 cp.Move x - cp.LeftX, y - cp.TopY
                 If Abs(cp.SizeWidth - dw) > 0.001 Or Abs(cp.SizeHeight - dh) > 0.001 Then Err.Raise 5, , "Размер детали изменился. Отмените раскладку."
                 cp.OrderToFront
-                If gap > 0 Then
+                If splitAfter Then
                     copyCount = copyCount + 1
                     Set groupCopies(copyCount) = cp
                 End If
@@ -254,7 +257,7 @@ Public Sub OptimizeStockSheet()
         Next i
     Next k
     ' Ungroup layout copies only after every group is positioned.
-    If gap > 0 Then
+    If splitAfter Then
         For i = 1 To copyCount
             groupCopies(i).Ungroup
         Next i
@@ -273,6 +276,63 @@ Failed:
     MsgBox msg & vbCrLf & "Если чертеж изменился, нажмите Ctrl+Z."
 End Sub
 
+Private Sub ClassifyStockPart(ByVal part As Shape, ByRef rectangular As Boolean, ByRef splitAfter As Boolean)
+    Dim outerFound As Boolean, closedCount As Long, objectCount As Long
+    InspectStockShape part, part, outerFound, rectangular, closedCount, objectCount
+    ' A single outer contour describes one part, even with labels, holes or internal lines.
+    splitAfter = False
+    If part.Type = cdrGroupShape And Not outerFound Then
+        splitAfter = (closedCount > 1 Or (closedCount = 0 And objectCount > 1))
+    End If
+End Sub
+
+Private Sub InspectStockShape(ByVal candidate As Shape, ByVal part As Shape, ByRef outerFound As Boolean, ByRef rectangular As Boolean, ByRef closedCount As Long, ByRef objectCount As Long)
+    Dim child As Shape, crv As Curve, path As SubPath
+    Dim boxX As Double, boxY As Double, bw As Double, bh As Double
+    Const eps As Double = 0.01
+    If candidate.Type = cdrGroupShape Then
+        For Each child In candidate.Shapes
+            InspectStockShape child, part, outerFound, rectangular, closedCount, objectCount
+        Next child
+        Exit Sub
+    End If
+    If candidate.Type = cdrTextShape Then Exit Sub
+    objectCount = objectCount + 1
+    ' DisplayCurve reads geometry without modifying the original. Unknown geometry is conservative.
+    On Error GoTo NoGeometry
+    Set crv = candidate.DisplayCurve
+    If crv Is Nothing Then Exit Sub
+    For Each path In crv.SubPaths
+        If path.Closed Then
+            closedCount = closedCount + 1
+            If path.GetBoundingBox(boxX, boxY, bw, bh) Then
+                If Abs(bw - part.SizeWidth) <= eps And Abs(bh - part.SizeHeight) <= eps Then
+                    If Abs(candidate.LeftX - part.LeftX) <= eps And Abs(candidate.TopY - part.TopY) <= eps Then
+                        outerFound = True
+                        If IsStockRectPath(path, bw, bh) Then rectangular = True
+                    End If
+                End If
+            End If
+        End If
+    Next path
+NoGeometry:
+End Sub
+
+Private Function IsStockRectPath(ByVal path As SubPath, ByVal w As Double, ByVal h As Double) As Boolean
+    Dim seg As Segment, dx As Double, dy As Double
+    Const eps As Double = 0.01
+    If Not path.Closed Or path.Segments.Count < 4 Then Exit Function
+    If w <= eps Or h <= eps Then Exit Function
+    For Each seg In path.Segments
+        If seg.Type <> cdrLineSegment Then Exit Function
+        dx = Abs(seg.EndNode.PositionX - seg.StartNode.PositionX)
+        dy = Abs(seg.EndNode.PositionY - seg.StartNode.PositionY)
+        If dx > eps And dy > eps Then Exit Function
+    Next seg
+    ' A closed axis-aligned contour must fill its bounding rectangle; notches and holes are not outer rectangles.
+    If Abs(Abs(path.Area) - w * h) > eps * (w + h) Then Exit Function
+    IsStockRectPath = True
+End Function
 Private Sub FindStockPlan(ByVal w As Double, ByVal h As Double, ByVal a As Double, ByVal b As Double, ByRef p As StockPlan)
     Dim axis As Long, flip As Long, i As Long, j As Long
     Dim span As Double, cross As Double, d1 As Double, d2 As Double
