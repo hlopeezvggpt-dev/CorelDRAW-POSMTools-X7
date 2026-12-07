@@ -142,6 +142,7 @@ Public Sub OptimizeStockSheet()
     Dim plan As StockPlan, best As StockPlan
     Dim pw As Double, ph As Double, fw As Double, fh As Double
     Dim bw As Double, bh As Double, waste As Double, bestWaste As Double
+    Dim margin As Double, gap As Double
     Dim report As String, title As String
     Dim i As Long, j As Long, k As Long, oldUnit As Long
     Dim x As Double, y As Double, dw As Double, dh As Double, offset As Double
@@ -183,12 +184,14 @@ Public Sub OptimizeStockSheet()
     pw = part.SizeWidth: ph = part.SizeHeight
     If pw <= 0 Or ph <= 0 Then Err.Raise 5, , "Недопустимые размеры детали."
     If pw < 0.1 Or ph < 0.1 Then Err.Raise 5, , "Деталь слишком мала (минимум 0,1 мм)."
+    If part.Type = cdrGroupShape Then margin = 10: gap = 20
     bestWaste = 101
     report = "Деталь: " & Format(pw, "0.###") & " x " & Format(ph, "0.###") & " мм" & vbCrLf & vbCrLf
+    If gap > 0 Then report = report & "Группа целиком. Ячейка: " & Format(pw + gap, "0.###") & " x " & Format(ph + gap, "0.###") & " мм" & vbCrLf & vbCrLf
     For Each f In formats
         dims = Split(CStr(f), "x")
         fw = CDbl(dims(0)): fh = CDbl(dims(1))
-        FindStockPlan fw, fh, pw, ph, plan
+        FindStockPlan fw, fh, pw + gap, ph + gap, plan
         waste = 100 * (1 - plan.N * pw * ph / (fw * fh))
         report = report & f & " мм: " & Format(plan.N, "0") & " шт.; отход " & Format(waste, "0.00") & "%" & vbCrLf
         If plan.N > 0 Then
@@ -205,7 +208,12 @@ Public Sub OptimizeStockSheet()
     End If
     report = report & vbCrLf & "Рекомендуемый формат: " & bw & " x " & bh & " мм; " & Format(best.N, "0") & " шт." & vbCrLf & _
         "Минимальный отход: " & Format(bestWaste, "0.00") & "%" & vbCrLf & _
-        "Без зазоров и полей. Отход по габаритам." & vbCrLf
+        "Отход по габаритам." & vbCrLf
+    If gap > 0 Then
+        report = report & "Поля от 10 мм, зазор между группами от 20 мм." & vbCrLf
+    Else
+        report = report & "Без зазоров и полей." & vbCrLf
+    End If
     If best.N > 2000 Then
         MsgBox report & "Раскладка не создана: более 2000 копий."
         GoTo Finish
@@ -222,13 +230,13 @@ Public Sub OptimizeStockSheet()
         If k = 1 Then rotated = Not rotated
         If rotated Then dw = ph: dh = pw Else dw = pw: dh = ph
         If k = 0 Then bands = best.Bands Else bands = best.OtherBands
-        If best.Columns Then along = Int(bh / dh) Else along = Int(bw / dw)
+        If best.Columns Then along = Int(bh / (dh + gap)) Else along = Int(bw / (dw + gap))
         For i = 1 To bands
             For j = 0 To along - 1
                 If best.Columns Then
-                    x = sheet.LeftX + offset: y = sheet.TopY - j * dh
+                    x = sheet.LeftX + margin + offset: y = sheet.TopY - margin - j * (dh + gap)
                 Else
-                    x = sheet.LeftX + j * dw: y = sheet.TopY - offset
+                    x = sheet.LeftX + margin + j * (dw + gap): y = sheet.TopY - margin - offset
                 End If
                 Set cp = part.Duplicate(0, 0)
                 If rotated Then cp.Rotate 90
@@ -236,7 +244,7 @@ Public Sub OptimizeStockSheet()
                 If Abs(cp.SizeWidth - dw) > 0.001 Or Abs(cp.SizeHeight - dh) > 0.001 Then Err.Raise 5, , "Размер детали изменился. Отмените раскладку."
                 cp.OrderToFront
             Next j
-            If best.Columns Then offset = offset + dw Else offset = offset + dh
+            If best.Columns Then offset = offset + dw + gap Else offset = offset + dh + gap
         Next i
     Next k
     ' Replace the source by its identical layout copies; materialText remains intact.
