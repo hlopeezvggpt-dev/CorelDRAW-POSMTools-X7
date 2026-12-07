@@ -208,7 +208,7 @@ Public Sub OptimizeStockSheet()
     If pw <= 0 Or ph <= 0 Then Err.Raise 5, , "Недопустимые размеры детали."
     If pw < 0.1 Or ph < 0.1 Then Err.Raise 5, , "Деталь слишком мала (минимум 0,1 мм)."
     ClassifyStockPart part, rectangular, autoSplit
-    splitAfter = autoSplit
+    splitAfter = False
 SelectLayoutOptions:
     If Not ShowStockOptions(rectangular, splitAfter, part.Type = cdrGroupShape) Then GoTo Finish
     margin = 0: gap = 0: best.N = 0
