@@ -15,9 +15,11 @@ Private Declare PtrSafe Function POSMEnableWindow Lib "user32" Alias "EnableWind
 Private Const POSM_WITH_GAPS As Long = 102
 Private Const POSM_NO_GAPS As Long = 101
 Private Const POSM_UNGROUP As Long = 103
+Private Const POSM_COEFFICIENT As Long = 106
 Private posmDialogNoGaps As Boolean
 Private posmDialogUngroup As Boolean
 Private posmDialogAllowUngroup As Boolean
+Private posmDialogCoefficient As Boolean
 
 
 Private Type StockPlan
@@ -166,6 +168,8 @@ Public Sub OptimizeStockSheet()
     Dim decision As Long, summary As String, details As String
     Dim margin As Double, gap As Double
     Dim rectangular As Boolean, splitAfter As Boolean, autoSplit As Boolean
+    Dim calculateCoefficient As Boolean, requiredQty As Double, coefficientText As String, qtyError As String
+    Dim coefficientLabel As Shape
     Dim report As String, title As String
     Dim i As Long, j As Long, k As Long, oldUnit As Long
     Dim x As Double, y As Double, dw As Double, dh As Double, offset As Double
@@ -210,7 +214,13 @@ Public Sub OptimizeStockSheet()
     ClassifyStockPart part, rectangular, autoSplit
     splitAfter = False
 SelectLayoutOptions:
-    If Not ShowStockOptions(rectangular, splitAfter, part.Type = cdrGroupShape) Then GoTo Finish
+    If Not ShowStockOptions(rectangular, splitAfter, part.Type = cdrGroupShape, calculateCoefficient) Then GoTo Finish
+    If calculateCoefficient Then
+        If Not ReadStockQuantity(part, requiredQty, qtyError) Then
+            MsgBox qtyError & vbCrLf & "Проверьте маркировку детали или снимите галочку коэффициента.", vbExclamation, "POSM: коэффициент"
+            GoTo SelectLayoutOptions
+        End If
+    End If
     margin = 0: gap = 0: best.N = 0
     If Not rectangular Then margin = 10: gap = 20
     CalculateStockLayout formats, pw, ph, margin, gap, best, bw, bh, bestWaste, report
@@ -269,6 +279,10 @@ SelectLayoutOptions:
     Else
         report = report & "Разгруппировка после раскладки: нет." & vbCrLf
     End If
+    If calculateCoefficient Then
+        coefficientText = FormatStockCoefficient(requiredQty, best.N)
+        report = report & "Коэффициент: " & Format(requiredQty, "0") & " / " & Format(best.N, "0") & " = " & coefficientText & vbCrLf
+    End If
     If best.N > 2000 Then
         MsgBox report & "Раскладка не создана: более 2000 копий."
         GoTo Finish
@@ -313,6 +327,13 @@ SelectLayoutOptions:
             groupCopies(i).Ungroup
         Next i
     End If
+    If calculateCoefficient Then
+        Set coefficientLabel = sheet.Layer.CreateArtisticText(sheet.CenterX, sheet.CenterY, coefficientText)
+        coefficientLabel.Text.Story.Font = "Arial"
+        coefficientLabel.Text.Story.Size = 500
+        coefficientLabel.Move sheet.CenterX - coefficientLabel.CenterX, sheet.CenterY - coefficientLabel.CenterY
+        coefficientLabel.OrderToFront
+    End If
     ' Replace the source by its layout copies; materialText remains intact.
     part.Delete
     doc.EndCommandGroup: opened = False
@@ -327,6 +348,46 @@ Failed:
     MsgBox msg & vbCrLf & "Если чертеж изменился, нажмите Ctrl+Z."
 End Sub
 
+Private Function FormatStockCoefficient(ByVal requiredQty As Double, ByVal copies As Double) As String
+    FormatStockCoefficient = Replace(Format(requiredQty / copies, "0.000"), ".", ",")
+End Function
+
+Private Function ReadStockQuantity(ByVal part As Shape, ByRef qty As Double, ByRef problem As String) As Boolean
+    Dim matcher As Object, matchesFound As Long
+    On Error GoTo ReadFailed
+    Set matcher = CreateObject("VBScript.RegExp")
+    matcher.Global = True
+    matcher.Pattern = "[0-9]+\s*\(\s*([0-9]+)\s*\)"
+    qty = 0: problem = ""
+    CollectStockQuantity part, matcher, qty, matchesFound
+    If matchesFound = 0 Then
+        problem = "В детали не найден редактируемый текст с маркировкой вида 7(5)."
+    ElseIf matchesFound > 1 Then
+        problem = "В выбранной детали или группе найдено несколько маркировок. Для одного коэффициента нужна одна маркировка."
+    ElseIf qty <= 0 Then
+        problem = "Количество деталей в скобках должно быть больше нуля."
+    Else
+        ReadStockQuantity = True
+    End If
+    Exit Function
+ReadFailed:
+    problem = "Не удалось прочитать количество из маркировки детали."
+End Function
+
+Private Sub CollectStockQuantity(ByVal part As Shape, ByVal matcher As Object, ByRef qty As Double, ByRef matchesFound As Long)
+    Dim child As Shape, matches As Object, item As Object
+    If part.Type = cdrGroupShape Then
+        For Each child In part.Shapes
+            CollectStockQuantity child, matcher, qty, matchesFound
+        Next child
+    ElseIf part.Type = cdrTextShape Then
+        Set matches = matcher.Execute(part.Text.Story.Text)
+        For Each item In matches
+            matchesFound = matchesFound + 1
+            If matchesFound = 1 Then qty = CDbl(item.SubMatches(0))
+        Next item
+    End If
+End Sub
 Private Function StockLayoutSummary(ByVal w As Double, ByVal h As Double, ByVal n As Double, ByVal waste As Double) As String
     StockLayoutSummary = Format(w, "0") & " x " & Format(h, "0") & " мм; " & Format(n, "0") & _
         " шт.; отход " & Format(waste, "0.00") & "%."
@@ -429,20 +490,21 @@ Public Function POSMStockDecisionProc(ByVal hwnd As LongPtr, ByVal message As Lo
             POSMStockDecisionProc = 1
     End Select
 End Function
-Private Function ShowStockOptions(ByRef noGaps As Boolean, ByRef ungroup As Boolean, ByVal allowUngroup As Boolean) As Boolean
+Private Function ShowStockOptions(ByRef noGaps As Boolean, ByRef ungroup As Boolean, ByVal allowUngroup As Boolean, ByRef calculateCoefficient As Boolean) As Boolean
     Dim data(0 To 4095) As Byte, p As Long, result As LongPtr
     posmDialogNoGaps = noGaps
     posmDialogAllowUngroup = allowUngroup
     posmDialogUngroup = ungroup And allowUngroup
+    posmDialogCoefficient = calculateCoefficient
 
     ' DLGTEMPLATE: modal, centered, Unicode, font Segoe UI 9 pt.
     POSMWriteDWord data, p, &H80C808C0
     POSMWriteDWord data, p, 0
-    POSMWriteWord data, p, 6
+    POSMWriteWord data, p, 7
     POSMWriteWord data, p, 0
     POSMWriteWord data, p, 0
     POSMWriteWord data, p, 245
-    POSMWriteWord data, p, 106
+    POSMWriteWord data, p, 124
     POSMWriteWord data, p, 0
     POSMWriteWord data, p, 0
     POSMWriteText data, p, "POSM: параметры раскладки Alt+T"
@@ -453,14 +515,16 @@ Private Function ShowStockOptions(ByRef noGaps As Boolean, ByRef ungroup As Bool
     POSMAddControl data, p, &H50030009, 10, 23, 225, 13, POSM_NO_GAPS, &H80, "Без отступов (0 / 0 мм)"
     POSMAddControl data, p, &H50010009, 10, 38, 225, 13, POSM_WITH_GAPS, &H80, "С отступами (края 10 мм, между копиями 20 мм)"
     POSMAddControl data, p, &H50030003, 10, 58, 225, 13, POSM_UNGROUP, &H80, "Разгруппировать после раскладки"
-    POSMAddControl data, p, &H50030001, 105, 83, 67, 15, 1, &H80, "Рассчитать"
-    POSMAddControl data, p, &H50010000, 178, 83, 57, 15, 2, &H80, "Отмена"
+    POSMAddControl data, p, &H50030003, 10, 75, 225, 13, POSM_COEFFICIENT, &H80, "Рассчитать коэффициент"
+    POSMAddControl data, p, &H50030001, 105, 101, 67, 15, 1, &H80, "Рассчитать"
+    POSMAddControl data, p, &H50010000, 178, 101, 57, 15, 2, &H80, "Отмена"
 
     result = POSMDialogBox(POSMGetModule(0), VarPtr(data(0)), POSMGetActiveWindow(), AddressOf POSMStockDialogProc, 0)
     If result = -1 Then Err.Raise 5, , "Не удалось открыть окно параметров раскладки."
     If result = 1 Then
         noGaps = posmDialogNoGaps
         ungroup = posmDialogUngroup
+        calculateCoefficient = posmDialogCoefficient
         ShowStockOptions = True
     End If
 End Function
@@ -472,6 +536,7 @@ Public Function POSMStockDialogProc(ByVal hwnd As LongPtr, ByVal message As Long
             If posmDialogNoGaps Then checkedId = POSM_NO_GAPS Else checkedId = POSM_WITH_GAPS
             POSMCheckRadio hwnd, POSM_NO_GAPS, POSM_WITH_GAPS, checkedId
             If posmDialogUngroup Then POSMCheckButton hwnd, POSM_UNGROUP, 1
+            If posmDialogCoefficient Then POSMCheckButton hwnd, POSM_COEFFICIENT, 1
             If Not posmDialogAllowUngroup Then POSMEnableWindow POSMGetItem(hwnd, POSM_UNGROUP), 0
             POSMStockDialogProc = 1
         Case &H111 ' WM_COMMAND
@@ -479,6 +544,7 @@ Public Function POSMStockDialogProc(ByVal hwnd As LongPtr, ByVal message As Long
             If controlId = 1 Then
                 posmDialogNoGaps = (POSMIsChecked(hwnd, POSM_NO_GAPS) = 1)
                 posmDialogUngroup = posmDialogAllowUngroup And (POSMIsChecked(hwnd, POSM_UNGROUP) = 1)
+                posmDialogCoefficient = (POSMIsChecked(hwnd, POSM_COEFFICIENT) = 1)
                 POSMEndDialog hwnd, 1
                 POSMStockDialogProc = 1
             ElseIf controlId = 2 Then
