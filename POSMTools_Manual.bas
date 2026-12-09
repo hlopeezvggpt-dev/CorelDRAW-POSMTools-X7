@@ -156,6 +156,44 @@ End Sub
 ' ALT+T: standard stock formats, rectangular bounding boxes, no gaps.
 
 
+Public Sub WriteSheetArea()
+    Dim doc As Document, sr As ShapeRange, sheet As Shape, txt As Shape
+    Dim oldUnit As Long, changedUnit As Boolean, opened As Boolean
+    Dim w As Double, h As Double, labelText As String, msg As String
+    If Documents.Count = 0 Then Exit Sub
+    Set doc = ActiveDocument
+    Set sr = ActiveSelectionRange
+    If sr.Count <> 1 Then
+        MsgBox "Выделите один лист.", vbExclamation, "POSM: площадь листа"
+        Exit Sub
+    End If
+    On Error GoTo Failed
+    Set sheet = sr(1)
+    If sheet.Type = cdrTextShape Then Err.Raise 5, , "Выделите лист, а не текст."
+    oldUnit = doc.Unit
+    doc.Unit = cdrMillimeter
+    changedUnit = True
+    w = sheet.SizeWidth: h = sheet.SizeHeight
+    If w <= 0 Or h <= 0 Then Err.Raise 5, , "Некорректный размер листа."
+    labelText = Replace(Format(w * h / 1000000#, "0.000###"), ".", ",") & " м" & ChrW(178)
+    doc.BeginCommandGroup "POSM: площадь листа": opened = True
+    Set txt = sheet.Layer.CreateArtisticText(sheet.CenterX, sheet.CenterY, labelText)
+    txt.Text.Story.Font = "Arial"
+    txt.Text.Story.Size = 500
+    txt.Move sheet.CenterX - txt.CenterX, sheet.CenterY - txt.CenterY
+    txt.OrderToFront
+    doc.EndCommandGroup: opened = False
+Finish:
+    If changedUnit Then doc.Unit = oldUnit
+    Exit Sub
+Failed:
+    msg = Err.Description
+    On Error Resume Next
+    If opened Then doc.EndCommandGroup
+    If changedUnit Then doc.Unit = oldUnit
+    MsgBox msg & vbCrLf & "Если чертеж изменился, нажмите Ctrl+Z.", vbExclamation, "POSM: площадь листа"
+End Sub
+
 Public Sub OptimizeStockSheet()
     Dim doc As Document, sr As ShapeRange, s As Shape
     Dim sheet As Shape, part As Shape, materialText As Shape, cp As Shape
