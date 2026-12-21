@@ -11,15 +11,22 @@ Private Declare PtrSafe Function POSMCheckButton Lib "user32" Alias "CheckDlgBut
 Private Declare PtrSafe Function POSMIsChecked Lib "user32" Alias "IsDlgButtonChecked" (ByVal hwnd As LongPtr, ByVal controlId As Long) As Long
 Private Declare PtrSafe Function POSMGetItem Lib "user32" Alias "GetDlgItem" (ByVal hwnd As LongPtr, ByVal controlId As Long) As LongPtr
 Private Declare PtrSafe Function POSMEnableWindow Lib "user32" Alias "EnableWindow" (ByVal hwnd As LongPtr, ByVal enable As Long) As Long
+Private Declare PtrSafe Function POSMSendMessage Lib "user32" Alias "SendMessageW" (ByVal hwnd As LongPtr, ByVal message As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As LongPtr
 
 Private Const POSM_WITH_GAPS As Long = 102
 Private Const POSM_NO_GAPS As Long = 101
 Private Const POSM_UNGROUP As Long = 103
 Private Const POSM_COEFFICIENT As Long = 106
+Private Const POSM_STOCK_FORMAT As Long = 107
+Private Const CB_ADDSTRING As Long = &H143
+Private Const CB_GETCURSEL As Long = &H147
+Private Const CB_SETCURSEL As Long = &H14E
 Private posmDialogNoGaps As Boolean
 Private posmDialogUngroup As Boolean
 Private posmDialogAllowUngroup As Boolean
 Private posmDialogCoefficient As Boolean
+Private posmDialogStockFormats As Variant
+Private posmDialogFormatIndex As Long
 
 
 Private Type StockPlan
@@ -198,11 +205,14 @@ Public Sub OptimizeStockSheet()
     Dim doc As Document, sr As ShapeRange, s As Shape
     Dim sheet As Shape, part As Shape, materialText As Shape, cp As Shape
     Dim groupCopies() As Shape, copyCount As Long
-    Dim formats As Variant, f As Variant, dims As Variant
-    Dim best As StockPlan, economy As StockPlan
-    Dim pw As Double, ph As Double, fw As Double, fh As Double
+    Dim formats As Variant, layoutFormats As Variant, formatIndex As Long
+    Dim best As StockPlan, economy As StockPlan, recommended As StockPlan, overallEconomy As StockPlan
+    Dim pw As Double, ph As Double
     Dim bw As Double, bh As Double, bestWaste As Double
     Dim ew As Double, eh As Double, economyWaste As Double, economyMargin As Double, economyGap As Double
+    Dim rw As Double, rh As Double, recommendedWaste As Double
+    Dim ow As Double, oh As Double, overallWaste As Double, overallMargin As Double, overallGap As Double
+    Dim comparison As String, allFormatsReport As String
     Dim decision As Long, summary As String, details As String
     Dim margin As Double, gap As Double
     Dim rectangular As Boolean, splitAfter As Boolean, autoSplit As Boolean
@@ -252,7 +262,7 @@ Public Sub OptimizeStockSheet()
     ClassifyStockPart part, rectangular, autoSplit
     splitAfter = False
 SelectLayoutOptions:
-    If Not ShowStockOptions(rectangular, splitAfter, part.Type = cdrGroupShape, calculateCoefficient) Then GoTo Finish
+    If Not ShowStockOptions(rectangular, splitAfter, part.Type = cdrGroupShape, calculateCoefficient, formats, formatIndex) Then GoTo Finish
     If calculateCoefficient Then
         If Not ReadStockQuantity(part, requiredQty, qtyError) Then
             MsgBox qtyError & vbCrLf & "Проверьте маркировку детали или снимите галочку коэффициента.", vbExclamation, "POSM: коэффициент"
@@ -261,9 +271,26 @@ SelectLayoutOptions:
     End If
     margin = 0: gap = 0: best.N = 0
     If Not rectangular Then margin = 10: gap = 20
-    CalculateStockLayout formats, pw, ph, margin, gap, best, bw, bh, bestWaste, report
+    layoutFormats = formats
+    comparison = ""
+    If formatIndex > 0 Then
+        layoutFormats = Array(formats(LBound(formats) + formatIndex - 1))
+        CalculateStockLayout formats, pw, ph, margin, gap, recommended, rw, rh, recommendedWaste, allFormatsReport
+        If recommended.N > 0 Then
+            comparison = "Минимальный отход по всем форматам в выбранном режиме: " & _
+                StockLayoutSummary(rw, rh, recommended.N, recommendedWaste) & vbCrLf
+        End If
+        If Not rectangular Then
+            FindReducedStockLayout formats, pw, ph, recommendedWaste, overallEconomy, ow, oh, overallWaste, overallMargin, overallGap
+            If overallEconomy.N > 0 Then
+                comparison = comparison & "Минимум с уменьшенными отступами (" & overallMargin & " / " & overallGap & " мм): " & _
+                    StockLayoutSummary(ow, oh, overallEconomy.N, overallWaste) & vbCrLf
+            End If
+        End If
+    End If
+    CalculateStockLayout layoutFormats, pw, ph, margin, gap, best, bw, bh, bestWaste, report
     If Not rectangular Then
-        FindReducedStockLayout formats, pw, ph, bestWaste, economy, ew, eh, economyWaste, economyMargin, economyGap
+        FindReducedStockLayout layoutFormats, pw, ph, bestWaste, economy, ew, eh, economyWaste, economyMargin, economyGap
         If economy.N > 0 Then
             summary = "Стандарт: поля 10 мм, зазор 20 мм." & vbCrLf
             If best.N > 0 Then
@@ -293,7 +320,7 @@ SelectLayoutOptions:
                 If decision = 0 Then GoTo Finish
                 If decision = 1 Then
                     margin = economyMargin: gap = economyGap
-                    CalculateStockLayout formats, pw, ph, margin, gap, best, bw, bh, bestWaste, report
+                    CalculateStockLayout layoutFormats, pw, ph, margin, gap, best, bw, bh, bestWaste, report
                 ElseIf best.N = 0 Then
                     GoTo SelectLayoutOptions
                 End If
@@ -301,12 +328,20 @@ SelectLayoutOptions:
         End If
     End If
     If best.N = 0 Then
-        MsgBox report & vbCrLf & "Ни один формат не подходит. Можно изменить параметры раскладки."
+        If formatIndex > 0 Then
+            MsgBox report & vbCrLf & "Деталь не помещается на выбранный лист." & vbCrLf & comparison & _
+                "Выберите другой формат или измените отступы.", vbExclamation, "POSM: подбор формата материала"
+        Else
+            MsgBox report & vbCrLf & "Ни один формат не подходит. Можно изменить параметры раскладки."
+        End If
         GoTo SelectLayoutOptions
     End If
-    report = report & vbCrLf & "Рекомендуемый формат: " & bw & " x " & bh & " мм; " & Format(best.N, "0") & " шт." & vbCrLf & _
-        "Минимальный отход: " & Format(bestWaste, "0.00") & "%" & vbCrLf & _
-        "Отход по габаритам." & vbCrLf
+    If formatIndex > 0 Then
+        report = report & vbCrLf & "Выбранный формат: " & StockLayoutSummary(bw, bh, best.N, bestWaste) & vbCrLf & comparison
+    Else
+        report = report & vbCrLf & "Рекомендуемый формат: " & StockLayoutSummary(bw, bh, best.N, bestWaste) & vbCrLf
+    End If
+    report = report & "Отход по габаритам." & vbCrLf
     If gap > 0 Then
         report = report & "Поля от " & Format(margin, "0") & " мм, зазор от " & Format(gap, "0") & " мм." & vbCrLf
     Else
@@ -528,49 +563,64 @@ Public Function POSMStockDecisionProc(ByVal hwnd As LongPtr, ByVal message As Lo
             POSMStockDecisionProc = 1
     End Select
 End Function
-Private Function ShowStockOptions(ByRef noGaps As Boolean, ByRef ungroup As Boolean, ByVal allowUngroup As Boolean, ByRef calculateCoefficient As Boolean) As Boolean
+Private Function ShowStockOptions(ByRef noGaps As Boolean, ByRef ungroup As Boolean, ByVal allowUngroup As Boolean, ByRef calculateCoefficient As Boolean, ByVal formats As Variant, ByRef formatIndex As Long) As Boolean
     Dim data(0 To 4095) As Byte, p As Long, result As LongPtr
     posmDialogNoGaps = noGaps
     posmDialogAllowUngroup = allowUngroup
     posmDialogUngroup = ungroup And allowUngroup
     posmDialogCoefficient = calculateCoefficient
+    posmDialogStockFormats = formats
+    posmDialogFormatIndex = formatIndex
 
     ' DLGTEMPLATE: modal, centered, Unicode, font Segoe UI 9 pt.
     POSMWriteDWord data, p, &H80C808C0
     POSMWriteDWord data, p, 0
-    POSMWriteWord data, p, 7
+    POSMWriteWord data, p, 9
     POSMWriteWord data, p, 0
     POSMWriteWord data, p, 0
     POSMWriteWord data, p, 245
-    POSMWriteWord data, p, 124
+    POSMWriteWord data, p, 156
     POSMWriteWord data, p, 0
     POSMWriteWord data, p, 0
     POSMWriteText data, p, "POSM: параметры раскладки Alt+T"
     POSMWriteWord data, p, 9
     POSMWriteText data, p, "Segoe UI"
 
-    POSMAddControl data, p, &H50000000, 10, 7, 225, 12, 104, &H82, "Выберите режим раскладки:"
-    POSMAddControl data, p, &H50030009, 10, 23, 225, 13, POSM_NO_GAPS, &H80, "Без отступов (0 / 0 мм)"
-    POSMAddControl data, p, &H50010009, 10, 38, 225, 13, POSM_WITH_GAPS, &H80, "С отступами (края 10 мм, между копиями 20 мм)"
-    POSMAddControl data, p, &H50030003, 10, 58, 225, 13, POSM_UNGROUP, &H80, "Разгруппировать после раскладки"
-    POSMAddControl data, p, &H50030003, 10, 75, 225, 13, POSM_COEFFICIENT, &H80, "Рассчитать коэффициент"
-    POSMAddControl data, p, &H50030001, 105, 101, 67, 15, 1, &H80, "Рассчитать"
-    POSMAddControl data, p, &H50010000, 178, 101, 57, 15, 2, &H80, "Отмена"
+    POSMAddControl data, p, &H50000000, 10, 7, 225, 12, 108, &H82, "Стандартный формат листа"
+    POSMAddControl data, p, &H50210203, 10, 20, 225, 72, POSM_STOCK_FORMAT, &H85, ""
+    POSMAddControl data, p, &H50000000, 10, 39, 225, 12, 104, &H82, "Режим раскладки"
+    POSMAddControl data, p, &H50030009, 10, 55, 225, 13, POSM_NO_GAPS, &H80, "Без отступов (0 / 0 мм)"
+    POSMAddControl data, p, &H50000009, 10, 70, 225, 13, POSM_WITH_GAPS, &H80, "С отступами (края 10 мм, между копиями 20 мм)"
+    POSMAddControl data, p, &H50030003, 10, 90, 225, 13, POSM_UNGROUP, &H80, "Разгруппировать после раскладки"
+    POSMAddControl data, p, &H50030003, 10, 107, 225, 13, POSM_COEFFICIENT, &H80, "Рассчитать коэффициент"
+    POSMAddControl data, p, &H50030001, 105, 133, 67, 15, 1, &H80, "Рассчитать"
+    POSMAddControl data, p, &H50010000, 178, 133, 57, 15, 2, &H80, "Отмена"
 
     result = POSMDialogBox(POSMGetModule(0), VarPtr(data(0)), POSMGetActiveWindow(), AddressOf POSMStockDialogProc, 0)
+    posmDialogStockFormats = Empty
     If result = -1 Then Err.Raise 5, , "Не удалось открыть окно параметров раскладки."
     If result = 1 Then
         noGaps = posmDialogNoGaps
         ungroup = posmDialogUngroup
         calculateCoefficient = posmDialogCoefficient
+        formatIndex = posmDialogFormatIndex
         ShowStockOptions = True
     End If
 End Function
 
 Public Function POSMStockDialogProc(ByVal hwnd As LongPtr, ByVal message As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As LongPtr
-    Dim checkedId As Long, controlId As Long
+    Dim checkedId As Long, controlId As Long, formatIndex As Long
+    Dim combo As LongPtr, stockFormat As Variant, formatLabel As String
     Select Case message
         Case &H110 ' WM_INITDIALOG
+            combo = POSMGetItem(hwnd, POSM_STOCK_FORMAT)
+            formatLabel = "Автоматически (минимальный отход)"
+            POSMSendMessage combo, CB_ADDSTRING, 0, StrPtr(formatLabel)
+            For Each stockFormat In posmDialogStockFormats
+                formatLabel = Replace(CStr(stockFormat), "x", " " & ChrW(215) & " ") & " мм"
+                POSMSendMessage combo, CB_ADDSTRING, 0, StrPtr(formatLabel)
+            Next stockFormat
+            POSMSendMessage combo, CB_SETCURSEL, posmDialogFormatIndex, 0
             If posmDialogNoGaps Then checkedId = POSM_NO_GAPS Else checkedId = POSM_WITH_GAPS
             POSMCheckRadio hwnd, POSM_NO_GAPS, POSM_WITH_GAPS, checkedId
             If posmDialogUngroup Then POSMCheckButton hwnd, POSM_UNGROUP, 1
@@ -580,6 +630,9 @@ Public Function POSMStockDialogProc(ByVal hwnd As LongPtr, ByVal message As Long
         Case &H111 ' WM_COMMAND
             controlId = CLng(wParam And &HFFFF&)
             If controlId = 1 Then
+                formatIndex = CLng(POSMSendMessage(POSMGetItem(hwnd, POSM_STOCK_FORMAT), CB_GETCURSEL, 0, 0))
+                If formatIndex < 0 Then Exit Function
+                posmDialogFormatIndex = formatIndex
                 posmDialogNoGaps = (POSMIsChecked(hwnd, POSM_NO_GAPS) = 1)
                 posmDialogUngroup = posmDialogAllowUngroup And (POSMIsChecked(hwnd, POSM_UNGROUP) = 1)
                 posmDialogCoefficient = (POSMIsChecked(hwnd, POSM_COEFFICIENT) = 1)
